@@ -75,6 +75,8 @@ struct RepoTab {
     is_loading: bool,
     status_message: String,
     status_is_error: bool,
+    last_auto_fetch: std::time::Instant,
+    auto_fetch_in_flight: bool,
 }
 
 impl RepoTab {
@@ -107,6 +109,8 @@ impl RepoTab {
             is_loading: true,
             status_message: format!("Loading repository: {path}..."),
             status_is_error: false,
+            last_auto_fetch: std::time::Instant::now(),
+            auto_fetch_in_flight: false,
         };
         tab.worker.send(WorkerTask::LoadRepo {
             path,
@@ -429,6 +433,8 @@ impl RepoTab {
                                 self.local_state.amend = false;
                             } else if label == "Stash Push" {
                                 self.local_state.stash_message.clear();
+                            } else if label == "Fetch" || label == "Pull" {
+                                self.last_auto_fetch = std::time::Instant::now();
                             }
                             self.reload_repo(max_commits);
                         }
@@ -436,6 +442,16 @@ impl RepoTab {
                             self.status_is_error = true;
                             self.status_message = format!("{label} failed: {e}");
                         }
+                    }
+                }
+                WorkerEvent::AutoFetchFinished(result) => {
+                    self.auto_fetch_in_flight = false;
+                    self.last_auto_fetch = std::time::Instant::now();
+                    if result.is_ok() {
+                        let now_str = chrono::Local::now().format("%H:%M").to_string();
+                        self.status_is_error = false;
+                        self.status_message = format!("Auto-fetched remote at {now_str}");
+                        self.reload_repo(max_commits);
                     }
                 }
             }
@@ -1063,18 +1079,44 @@ impl LwGitApp {
                             self.config.save();
                         }
 
-                        ui.menu_button("⚙ Shell", |ui| {
+                        ui.menu_button("⚙ Settings", |ui| {
+                            ui.label(
+                                RichText::new("Auto-Fetch Remote")
+                                    .small()
+                                    .strong()
+                                    .color(self.palette.text_primary),
+                            );
+                            for &(mins, label) in &[
+                                (0u64, "Off"),
+                                (5, "Every 5 min"),
+                                (10, "Every 10 min (Default)"),
+                                (30, "Every 30 min"),
+                            ] {
+                                let selected = self.config.auto_fetch_minutes == mins;
+                                if ui.selectable_label(selected, label).clicked() {
+                                    self.config.auto_fetch_minutes = mins;
+                                    self.config.save();
+                                    let msg = if mins == 0 {
+                                        "Auto-fetch disabled".to_string()
+                                    } else {
+                                        format!("Auto-fetch set to every {mins} min")
+                                    };
+                                    shell_status_update = Some((msg, false));
+                                    ui.close_menu();
+                                }
+                            }
+
+                            ui.separator();
                             let state_text = if self.context_menu_installed {
-                                "Status: Installed (HKCU)"
+                                "Explorer Menu: Installed (HKCU)"
                             } else {
-                                "Status: Not Installed"
+                                "Explorer Menu: Not Installed"
                             };
                             ui.label(
                                 RichText::new(state_text)
                                     .small()
                                     .color(self.palette.text_secondary),
                             );
-                            ui.separator();
                             if ui
                                 .button("Install Explorer Context Menu")
                                 .on_hover_text(
@@ -1364,6 +1406,26 @@ impl eframe::App for LwGitApp {
 
         self.poll_ipc(ctx);
         self.poll_all_workers();
+
+        // Periodic background auto-fetch (VS Code style, default every 10 minutes)
+        if self.config.auto_fetch_minutes > 0 && !self.tabs.is_empty() {
+            let interval = std::time::Duration::from_secs(self.config.auto_fetch_minutes * 60);
+            for tab in &mut self.tabs {
+                if !tab.auto_fetch_in_flight
+                    && !tab.is_loading
+                    && tab.last_auto_fetch.elapsed() >= interval
+                {
+                    if let Some(snap) = &tab.snapshot {
+                        tab.auto_fetch_in_flight = true;
+                        tab.last_auto_fetch = std::time::Instant::now();
+                        tab.worker.spawn_auto_fetch(snap.repo_path.clone());
+                    }
+                }
+            }
+            // Wake up periodically even when idle so auto-fetch fires on schedule
+            ctx.request_repaint_after(std::time::Duration::from_secs(30));
+        }
+
         self.handle_shortcuts(ctx);
         self.update_window_title(ctx);
 

@@ -26,6 +26,10 @@ pub enum DiffMode {
     Unified,
 }
 
+fn default_auto_fetch_minutes() -> u64 {
+    10
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub theme: ThemeMode,
@@ -36,6 +40,8 @@ pub struct AppConfig {
     pub open_repos: Vec<String>,
     #[serde(default)]
     pub active_repo_index: usize,
+    #[serde(default = "default_auto_fetch_minutes")]
+    pub auto_fetch_minutes: u64,
 }
 
 impl Default for AppConfig {
@@ -47,6 +53,7 @@ impl Default for AppConfig {
             max_commits: 2000,
             open_repos: Vec::new(),
             active_repo_index: 0,
+            auto_fetch_minutes: 10,
         }
     }
 }
@@ -189,11 +196,13 @@ pub enum WorkerEvent {
         label: String,
         result: Result<String, String>,
     },
+    AutoFetchFinished(Result<String, String>),
 }
 
 pub struct BackgroundWorker {
     tx: Sender<WorkerTask>,
     stats_tx: Sender<StatsTask>,
+    ev_tx: Sender<WorkerEvent>,
     rx: Receiver<WorkerEvent>,
 }
 
@@ -387,6 +396,7 @@ impl BackgroundWorker {
 
         // Thread 2: Dedicated background stats thread so loading commit line counts
         // never blocks interactive clicking or diff rendering.
+        let ev_tx_stats = ev_tx.clone();
         thread::spawn(move || {
             while let Ok(mut task) = stats_rx.recv() {
                 while let Ok(newer) = stats_rx.try_recv() {
@@ -403,7 +413,7 @@ impl BackgroundWorker {
                             max_commits,
                             branch_filter.as_deref(),
                         );
-                        if ev_tx.send(WorkerEvent::CommitStatsLoaded(res)).is_err() {
+                        if ev_tx_stats.send(WorkerEvent::CommitStatsLoaded(res)).is_err() {
                             break;
                         }
                     }
@@ -414,8 +424,18 @@ impl BackgroundWorker {
         Self {
             tx: task_tx,
             stats_tx,
+            ev_tx,
             rx: ev_rx,
         }
+    }
+
+    /// Runs `git fetch --all --prune` on a detached thread so network latency never blocks UI actions.
+    pub fn spawn_auto_fetch(&self, repo_path: String) {
+        let ev_tx = self.ev_tx.clone();
+        thread::spawn(move || {
+            let res = runner::fetch_all(&repo_path);
+            let _ = ev_tx.send(WorkerEvent::AutoFetchFinished(res));
+        });
     }
 
     pub fn send(&self, task: WorkerTask) {
