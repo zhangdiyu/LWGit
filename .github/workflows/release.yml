@@ -1,0 +1,63 @@
+name: Release Windows x64
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build Rust workspace (LWGit.exe, lwgit-mcp.exe, lwgit_shell.dll)
+        run: cargo build --release --workspace
+
+      - name: Build Antigravity MCP App HTML
+        working-directory: mcp_app
+        run: |
+          npm ci
+          npm run build
+
+      - name: Stage release archive
+        shell: pwsh
+        run: |
+          $stage = "release-stage/LWGit"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/LWGit.exe" "$stage/"
+          Copy-Item "target/release/lwgit_shell.dll" "$stage/"
+          Copy-Item "target/release/lwgit-mcp.exe" "$stage/"
+          Copy-Item "mcp_app/dist/app.html" "$stage/"
+          Copy-Item "README.md" "$stage/"
+          Copy-Item "LICENSE" "$stage/"
+          Compress-Archive -Path "$stage/*" -DestinationPath "LWGit-windows-x64.zip" -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LWGit-windows-x64
+          path: LWGit-windows-x64.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: LWGit-windows-x64.zip
+          generate_release_notes: true

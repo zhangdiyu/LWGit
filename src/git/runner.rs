@@ -51,6 +51,7 @@ pub fn load_snapshot(
     repo_path: &str,
     max_commits: usize,
     branch_filter: Option<&str>,
+    path_filter: Option<&str>,
 ) -> Result<RepoSnapshot, String> {
     let root = resolve_repo_root(repo_path)?;
     let repo_name = Path::new(&root)
@@ -67,7 +68,7 @@ pub fn load_snapshot(
         .unwrap_or_default();
 
     let refs = load_refs(&root, &current_branch)?;
-    let commits = load_commits(&root, max_commits, branch_filter, &refs, &head_hash)?;
+    let commits = load_commits(&root, max_commits, branch_filter, path_filter, &refs, &head_hash)?;
     let local_changes = load_local_changes(&root).unwrap_or_default();
     let stashes = load_stashes(&root).unwrap_or_default();
 
@@ -157,6 +158,7 @@ fn load_commits(
     repo_path: &str,
     max_commits: usize,
     branch_filter: Option<&str>,
+    path_filter: Option<&str>,
     refs: &[RefInfo],
     head_hash: &str,
 ) -> Result<Vec<CommitInfo>, String> {
@@ -185,6 +187,10 @@ fn load_commits(
         args.push(branch);
     } else {
         args.push("--all");
+    }
+    if let Some(pf) = path_filter.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--");
+        args.push(pf);
     }
 
     let out = match git_cmd(repo_path, &args) {
@@ -971,4 +977,26 @@ pub fn stash_pop(repo_path: &str, stash_ref: &str) -> Result<String, String> {
 
 pub fn stash_drop(repo_path: &str, stash_ref: &str) -> Result<String, String> {
     git_cmd(repo_path, &["stash", "drop", stash_ref])
+}
+
+pub fn discard_file(repo_path: &str, path: &str, untracked: bool) -> Result<String, String> {
+    if untracked {
+        git_cmd(repo_path, &["clean", "-f", "--", path])
+    } else {
+        git_cmd(repo_path, &["checkout", "--", path])
+    }
+}
+
+pub fn reveal_in_explorer(repo_path: &str, rel_path: &str) {
+    let full = Path::new(repo_path).join(rel_path.replace('/', "\\"));
+    #[cfg(windows)]
+    {
+        if full.exists() {
+            let _ = Command::new("explorer.exe")
+                .arg(format!("/select,{}", full.display()))
+                .spawn();
+        } else {
+            let _ = Command::new("explorer.exe").arg(repo_path).spawn();
+        }
+    }
 }

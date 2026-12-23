@@ -87,6 +87,7 @@ pub enum WorkerTask {
         path: String,
         max_commits: usize,
         branch_filter: Option<String>,
+        path_filter: Option<String>,
     },
     LoadCommitDetails {
         repo_path: String,
@@ -156,6 +157,7 @@ pub enum GitAction {
     Reset { mode: String, hash: String },
     StageFile(String),
     UnstageFile(String),
+    DiscardFile { path: String, untracked: bool },
     StageAll,
     UnstageAll,
     Commit { message: String, amend: bool },
@@ -246,11 +248,13 @@ impl BackgroundWorker {
                             path,
                             max_commits,
                             branch_filter,
+                            path_filter,
                         } => {
                             let res = runner::load_snapshot(
                                 &path,
                                 max_commits,
                                 branch_filter.as_deref(),
+                                path_filter.as_deref(),
                             )
                             .map(|snap| {
                                 let graph = compute_graph(&snap.commits);
@@ -355,6 +359,9 @@ impl BackgroundWorker {
                                 }
                                 GitAction::StageFile(p) => runner::stage_file(&repo_path, &p),
                                 GitAction::UnstageFile(p) => runner::unstage_file(&repo_path, &p),
+                                GitAction::DiscardFile { path, untracked } => {
+                                    runner::discard_file(&repo_path, &path, untracked)
+                                }
                                 GitAction::StageAll => runner::stage_all(&repo_path),
                                 GitAction::UnstageAll => runner::unstage_all(&repo_path),
                                 GitAction::Commit { message, amend } => {

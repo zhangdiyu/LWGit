@@ -436,7 +436,7 @@ fn handle_tool_call(cfg: &ServerConfig, params: &Value) -> Value {
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty());
 
-            match runner::load_snapshot(repo_path, max_commits, branch_filter) {
+            match runner::load_snapshot(repo_path, max_commits, branch_filter, None) {
                 Ok(snap) => {
                     let mut app_cfg = SharedConfig::load();
                     app_cfg.push_recent(&snap.repo_path);

@@ -7,6 +7,7 @@ pub struct GraphEdge {
     pub from_col: usize,
     pub to_col: usize,
     pub color_idx: usize,
+    #[allow(dead_code)]
     pub is_merge_or_branch: bool,
 }
 

@@ -12,6 +12,7 @@ use std::collections::HashMap;
 
 pub enum LogUiAction {
     SelectBranchFilter(Option<String>),
+    ApplyPathFilter,
     SelectCommits(Vec<String>),
     SelectFile { hash: String, path: String },
     OpenBranchStats(String),
@@ -21,6 +22,7 @@ pub enum LogUiAction {
     ResetCommit { mode: String, hash: String },
     OpenFileHistory(String),
     OpenBlame { file_path: String, rev: Option<String> },
+    RevealInExplorer(String),
     CopyText(String),
 }
 
@@ -28,6 +30,8 @@ pub enum LogUiAction {
 pub struct LogFilterState {
     pub search_text: String,
     pub author_filter: String,
+    pub path_filter: String,
+    pub branch_search: String,
     pub branch_filter: Option<String>,
     pub selected_commits: Vec<String>,
     pub selection_anchor: Option<usize>,
@@ -101,8 +105,21 @@ pub fn render_log_view(
                     }
                 });
             });
+            ui.horizontal(|ui| {
+                let has_q = !filter.branch_search.is_empty();
+                let w = (ui.available_width() - if has_q { 26.0 } else { 0.0 }).max(80.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut filter.branch_search)
+                        .hint_text("🔍 Filter branches...")
+                        .desired_width(w),
+                );
+                if has_q && ui.small_button("✕").clicked() {
+                    filter.branch_search.clear();
+                }
+            });
             ui.separator();
 
+            let q_branch = filter.branch_search.trim().to_lowercase();
             egui::ScrollArea::vertical()
                 .id_salt("branches_tree_scroll")
                 .show(ui, |ui| {
@@ -117,17 +134,26 @@ pub fn render_log_view(
                     let locals: Vec<_> = snapshot
                         .refs
                         .iter()
-                        .filter(|r| r.kind == RefKind::LocalBranch)
+                        .filter(|r| {
+                            r.kind == RefKind::LocalBranch
+                                && (q_branch.is_empty() || r.name.to_lowercase().contains(&q_branch))
+                        })
                         .collect();
                     let remotes: Vec<_> = snapshot
                         .refs
                         .iter()
-                        .filter(|r| r.kind == RefKind::RemoteBranch)
+                        .filter(|r| {
+                            r.kind == RefKind::RemoteBranch
+                                && (q_branch.is_empty() || r.name.to_lowercase().contains(&q_branch))
+                        })
                         .collect();
                     let tags: Vec<_> = snapshot
                         .refs
                         .iter()
-                        .filter(|r| r.kind == RefKind::Tag)
+                        .filter(|r| {
+                            r.kind == RefKind::Tag
+                                && (q_branch.is_empty() || r.name.to_lowercase().contains(&q_branch))
+                        })
                         .collect();
 
                     egui::CollapsingHeader::new(format!("Local ({})", locals.len()))
@@ -369,18 +395,37 @@ pub fn render_log_view(
                         ui.add(
                             egui::TextEdit::singleline(&mut filter.search_text)
                                 .hint_text("Filter by message or hash...")
-                                .desired_width(200.0),
+                                .desired_width(175.0),
                         );
                         ui.label(RichText::new("User:").color(palette.text_secondary));
                         ui.add(
                             egui::TextEdit::singleline(&mut filter.author_filter)
                                 .hint_text("Author")
-                                .desired_width(110.0),
+                                .desired_width(95.0),
                         );
-                        if !filter.search_text.is_empty() || !filter.author_filter.is_empty() {
+                        ui.label(RichText::new("Path:").color(palette.text_secondary));
+                        let path_resp = ui.add(
+                            egui::TextEdit::singleline(&mut filter.path_filter)
+                                .hint_text("dir/file (Enter)")
+                                .desired_width(120.0),
+                        );
+                        if path_resp.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        {
+                            actions.push(LogUiAction::ApplyPathFilter);
+                        }
+                        if !filter.search_text.is_empty()
+                            || !filter.author_filter.is_empty()
+                            || !filter.path_filter.is_empty()
+                        {
                             if ui.small_button("✕ Clear").clicked() {
+                                let had_path = !filter.path_filter.is_empty();
                                 filter.search_text.clear();
                                 filter.author_filter.clear();
+                                filter.path_filter.clear();
+                                if had_path {
+                                    actions.push(LogUiAction::ApplyPathFilter);
+                                }
                             }
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1227,6 +1272,10 @@ fn render_commit_changed_files(
                             file_path: file.path.clone(),
                             rev: Some(commit.hash.clone()),
                         });
+                        ui.close_menu();
+                    }
+                    if ui.button("Reveal in Explorer").clicked() {
+                        actions.push(LogUiAction::RevealInExplorer(file.path.clone()));
                         ui.close_menu();
                     }
                     if ui.button("Copy File Path").clicked() {

@@ -13,6 +13,11 @@ pub enum CommitUiAction {
     },
     StageFile(String),
     UnstageFile(String),
+    PromptDiscard {
+        path: String,
+        untracked: bool,
+    },
+    RevealInExplorer(String),
     StageAll,
     UnstageAll,
     Commit {
@@ -206,13 +211,11 @@ pub fn render_commit_view(
                                                     .strong()
                                                     .color(col),
                                             );
-                                            if ui
-                                                .selectable_label(
-                                                    is_sel,
-                                                    RichText::new(&item.path).color(col),
-                                                )
-                                                .clicked()
-                                            {
+                                            let r = ui.selectable_label(
+                                                is_sel,
+                                                RichText::new(&item.path).color(col),
+                                            );
+                                            if r.clicked() {
                                                 local_state.selected_path = Some(item.path.clone());
                                                 local_state.selected_staged = true;
                                                 actions.push(CommitUiAction::SelectLocalFile {
@@ -221,6 +224,32 @@ pub fn render_commit_view(
                                                     untracked: false,
                                                 });
                                             }
+                                            r.context_menu(|ui| {
+                                                if ui.button("Unstage File").clicked() {
+                                                    actions.push(CommitUiAction::UnstageFile(
+                                                        item.path.clone(),
+                                                    ));
+                                                    ui.close_menu();
+                                                }
+                                                if ui.button("Reveal in Explorer").clicked() {
+                                                    actions.push(CommitUiAction::RevealInExplorer(
+                                                        item.path.clone(),
+                                                    ));
+                                                    ui.close_menu();
+                                                }
+                                                if ui.button("Show File History").clicked() {
+                                                    actions.push(CommitUiAction::OpenFileHistory(
+                                                        item.path.clone(),
+                                                    ));
+                                                    ui.close_menu();
+                                                }
+                                                if ui.button("Annotate (Git Blame)").clicked() {
+                                                    actions.push(CommitUiAction::OpenBlame(
+                                                        item.path.clone(),
+                                                    ));
+                                                    ui.close_menu();
+                                                }
+                                            });
                                         });
                                     }
                                 });
@@ -262,13 +291,11 @@ pub fn render_commit_view(
                                                 .strong()
                                                 .color(col),
                                         );
-                                        if ui
-                                            .selectable_label(
-                                                is_sel,
-                                                RichText::new(&item.path).color(col),
-                                            )
-                                            .clicked()
-                                        {
+                                        let r = ui.selectable_label(
+                                            is_sel,
+                                            RichText::new(&item.path).color(col),
+                                        );
+                                        if r.clicked() {
                                             local_state.selected_path = Some(item.path.clone());
                                             local_state.selected_staged = false;
                                             actions.push(CommitUiAction::SelectLocalFile {
@@ -277,6 +304,52 @@ pub fn render_commit_view(
                                                 untracked: is_untracked,
                                             });
                                         }
+                                        r.context_menu(|ui| {
+                                            if ui.button("Stage File").clicked() {
+                                                actions.push(CommitUiAction::StageFile(
+                                                    item.path.clone(),
+                                                ));
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("Reveal in Explorer").clicked() {
+                                                actions.push(CommitUiAction::RevealInExplorer(
+                                                    item.path.clone(),
+                                                ));
+                                                ui.close_menu();
+                                            }
+                                            if !is_untracked {
+                                                if ui.button("Show File History").clicked() {
+                                                    actions.push(CommitUiAction::OpenFileHistory(
+                                                        item.path.clone(),
+                                                    ));
+                                                    ui.close_menu();
+                                                }
+                                                if ui.button("Annotate (Git Blame)").clicked() {
+                                                    actions.push(CommitUiAction::OpenBlame(
+                                                        item.path.clone(),
+                                                    ));
+                                                    ui.close_menu();
+                                                }
+                                            }
+                                            ui.separator();
+                                            if ui
+                                                .button(
+                                                    RichText::new(if is_untracked {
+                                                        "Delete Untracked File..."
+                                                    } else {
+                                                        "Discard Changes..."
+                                                    })
+                                                    .color(palette.status_untracked),
+                                                )
+                                                .clicked()
+                                            {
+                                                actions.push(CommitUiAction::PromptDiscard {
+                                                    path: item.path.clone(),
+                                                    untracked: is_untracked,
+                                                });
+                                                ui.close_menu();
+                                            }
+                                        });
                                     });
                                 }
                             });

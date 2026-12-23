@@ -2,6 +2,7 @@ use crate::git::{DiffData, DiffLineKind};
 use crate::state::DiffMode;
 use crate::theme::{JbPalette, ThemeMode};
 use eframe::egui::{self, Color32, FontId, RichText, Stroke};
+use std::ops::Range;
 use std::path::Path;
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{Theme, ThemeSet};
@@ -44,6 +45,17 @@ impl SyntaxHighlighter {
         mode: ThemeMode,
         fallback_color: Color32,
     ) -> egui::text::LayoutJob {
+        self.highlight_line_annotated(file_path, line, mode, fallback_color, &[])
+    }
+
+    pub fn highlight_line_annotated(
+        &self,
+        file_path: &str,
+        line: &str,
+        mode: ThemeMode,
+        fallback_color: Color32,
+        bg_spans: &[(Range<usize>, Color32)],
+    ) -> egui::text::LayoutJob {
         let mut job = egui::text::LayoutJob::default();
         let font = FontId::monospace(12.5);
 
@@ -52,17 +64,33 @@ impl SyntaxHighlighter {
             .and_then(|s| s.to_str())
             .unwrap_or("");
 
+        // Collect syntax-colored segments as (byte_start, byte_end, fg_color)
+        let mut tokens: Vec<(usize, usize, Color32)> = Vec::new();
         if let Some(syntax) = self.ps.find_syntax_by_extension(ext) {
             let mut h = HighlightLines::new(syntax, self.theme_for(mode));
             if let Ok(ranges) = h.highlight_line(line, &self.ps) {
+                let mut offset = 0usize;
                 for (style, text) in ranges {
+                    let end = offset + text.len();
                     let fg = Color32::from_rgb(
                         style.foreground.r,
                         style.foreground.g,
                         style.foreground.b,
                     );
+                    tokens.push((offset, end, fg));
+                    offset = end;
+                }
+            }
+        }
+        if tokens.is_empty() && !line.is_empty() {
+            tokens.push((0, line.len(), fallback_color));
+        }
+
+        if bg_spans.is_empty() {
+            for (start, end, fg) in tokens {
+                if let Some(slice) = line.get(start..end) {
                     job.append(
-                        text,
+                        slice,
                         0.0,
                         egui::TextFormat {
                             font_id: font.clone(),
@@ -71,27 +99,169 @@ impl SyntaxHighlighter {
                         },
                     );
                 }
-                return job;
+            }
+            return job;
+        }
+
+        // Split tokens at every background span boundary so word-diff & search highlights align cleanly
+        for (tok_start, tok_end, fg) in tokens {
+            let mut cuts = vec![tok_start, tok_end];
+            for (r, _) in bg_spans {
+                if r.start > tok_start && r.start < tok_end && line.is_char_boundary(r.start) {
+                    cuts.push(r.start);
+                }
+                if r.end > tok_start && r.end < tok_end && line.is_char_boundary(r.end) {
+                    cuts.push(r.end);
+                }
+            }
+            cuts.sort_unstable();
+            cuts.dedup();
+
+            for w in cuts.windows(2) {
+                let (s, e) = (w[0], w[1]);
+                if s >= e {
+                    continue;
+                }
+                let mut bg = Color32::TRANSPARENT;
+                for (r, col) in bg_spans {
+                    if s >= r.start && e <= r.end {
+                        bg = *col;
+                    }
+                }
+                if let Some(slice) = line.get(s..e) {
+                    job.append(
+                        slice,
+                        0.0,
+                        egui::TextFormat {
+                            font_id: font.clone(),
+                            color: fg,
+                            background: bg,
+                            ..Default::default()
+                        },
+                    );
+                }
             }
         }
 
-        job.append(
-            line,
-            0.0,
-            egui::TextFormat {
-                font_id: font,
-                color: fallback_color,
-                ..Default::default()
-            },
-        );
         job
     }
+}
+
+/// Computes character-boundary changed ranges between a deleted line and its paired added line.
+fn compute_inline_diff_ranges(left: &str, right: &str) -> (Option<Range<usize>>, Option<Range<usize>>) {
+    if left.is_empty() || right.is_empty() || left == right {
+        return (None, None);
+    }
+    let l_chars: Vec<(usize, char)> = left.char_indices().collect();
+    let r_chars: Vec<(usize, char)> = right.char_indices().collect();
+
+    let mut prefix = 0usize;
+    while prefix < l_chars.len()
+        && prefix < r_chars.len()
+        && l_chars[prefix].1 == r_chars[prefix].1
+    {
+        prefix += 1;
+    }
+
+    let mut suffix = 0usize;
+    while prefix + suffix < l_chars.len()
+        && prefix + suffix < r_chars.len()
+        && l_chars[l_chars.len() - 1 - suffix].1 == r_chars[r_chars.len() - 1 - suffix].1
+    {
+        suffix += 1;
+    }
+
+    // If the entire line changed with zero shared context, skip word-level highlight to avoid noise.
+    if prefix == 0 && suffix == 0 {
+        return (None, None);
+    }
+
+    let l_start = if prefix < l_chars.len() {
+        l_chars[prefix].0
+    } else {
+        left.len()
+    };
+    let l_end = if suffix == 0 {
+        left.len()
+    } else {
+        l_chars[l_chars.len() - suffix].0
+    };
+
+    let r_start = if prefix < r_chars.len() {
+        r_chars[prefix].0
+    } else {
+        right.len()
+    };
+    let r_end = if suffix == 0 {
+        right.len()
+    } else {
+        r_chars[r_chars.len() - suffix].0
+    };
+
+    let l_range = (l_start < l_end).then_some(l_start..l_end);
+    let r_range = (r_start < r_end).then_some(r_start..r_end);
+    (l_range, r_range)
+}
+
+fn find_search_spans(text: &str, query_lower: &str, color: Color32, out: &mut Vec<(Range<usize>, Color32)>) {
+    if query_lower.is_empty() || text.is_empty() {
+        return;
+    }
+    let lower = text.to_lowercase();
+    if lower.len() != text.len() {
+        // Fallback when case folding changes byte length
+        if lower.contains(query_lower) {
+            out.push((0..text.len(), color));
+        }
+        return;
+    }
+    let mut start = 0;
+    while let Some(pos) = lower[start..].find(query_lower) {
+        let abs_start = start + pos;
+        let abs_end = abs_start + query_lower.len();
+        if text.is_char_boundary(abs_start) && text.is_char_boundary(abs_end) {
+            out.push((abs_start..abs_end, color));
+        }
+        start = abs_end.max(abs_start + 1);
+        if start >= lower.len() {
+            break;
+        }
+    }
+}
+
+fn format_full_diff_text(diff: &DiffData) -> String {
+    let mut out = String::new();
+    for l in &diff.lines {
+        match l.kind {
+            DiffLineKind::Added => {
+                out.push('+');
+                out.push_str(&l.text);
+            }
+            DiffLineKind::Deleted => {
+                out.push('-');
+                out.push_str(&l.text);
+            }
+            DiffLineKind::Context => {
+                out.push(' ');
+                out.push_str(&l.text);
+            }
+            DiffLineKind::HunkHeader => {
+                out.push_str(&l.text);
+            }
+        }
+        out.push('\n');
+    }
+    out
 }
 
 pub struct DiffViewerState {
     pub current_hunk: usize,
     pub scroll_to_row: Option<usize>,
     pub sbs_split_ratio: f32,
+    pub search_open: bool,
+    pub search_query: String,
+    pub search_match_idx: usize,
+    pub focus_search: bool,
 }
 
 impl Default for DiffViewerState {
@@ -100,6 +270,10 @@ impl Default for DiffViewerState {
             current_hunk: 0,
             scroll_to_row: None,
             sbs_split_ratio: 0.5,
+            search_open: false,
+            search_query: String::new(),
+            search_match_idx: 0,
+            focus_search: false,
         }
     }
 }
@@ -115,6 +289,14 @@ pub fn render_diff_viewer(
     on_annotate: &mut Option<String>,
     on_history: &mut Option<String>,
 ) {
+    // Ctrl+F toggles/focuses diff search bar
+    if diff.is_some()
+        && ui.input(|i| (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::F))
+    {
+        state.search_open = true;
+        state.focus_search = true;
+    }
+
     // Header bar (JetBrains Diff toolbar — right controls first so long filenames truncate cleanly)
     egui::Frame::new()
         .fill(palette.bg_toolbar)
@@ -148,6 +330,17 @@ pub fn render_diff_viewer(
                 ui.separator();
 
                 if let Some(d) = diff {
+                    if ui
+                        .small_button("🔍")
+                        .on_hover_text("Find in diff (Ctrl+F)")
+                        .clicked()
+                    {
+                        state.search_open = !state.search_open;
+                        if state.search_open {
+                            state.focus_search = true;
+                        }
+                    }
+
                     let hunk_count = match *mode {
                         DiffMode::SideBySide => d.sbs_hunk_indices.len(),
                         DiffMode::Unified => d.hunk_indices.len(),
@@ -225,9 +418,118 @@ pub fn render_diff_viewer(
         return;
     };
 
+    // Inline Ctrl+F Search Bar
+    let query_lower = if state.search_open {
+        state.search_query.trim().to_lowercase()
+    } else {
+        String::new()
+    };
+
+    if state.search_open {
+        let matched_rows: Vec<usize> = if query_lower.is_empty() {
+            Vec::new()
+        } else {
+            match *mode {
+                DiffMode::Unified => diff
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, l)| l.text.to_lowercase().contains(&query_lower))
+                    .map(|(i, _)| i)
+                    .collect(),
+                DiffMode::SideBySide => diff
+                    .side_by_side
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| {
+                        r.left_text.to_lowercase().contains(&query_lower)
+                            || r.right_text.to_lowercase().contains(&query_lower)
+                    })
+                    .map(|(i, _)| i)
+                    .collect(),
+            }
+        };
+
+        egui::Frame::new()
+            .fill(palette.bg_panel_alt)
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .stroke(Stroke::new(1.0, palette.border))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("🔍").small().color(palette.text_muted));
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut state.search_query)
+                            .hint_text("Find in diff...")
+                            .desired_width(200.0),
+                    );
+                    if state.focus_search {
+                        resp.request_focus();
+                        state.focus_search = false;
+                    }
+                    if resp.changed() {
+                        state.search_match_idx = 0;
+                        if let Some(&first_row) = matched_rows.first() {
+                            state.scroll_to_row = Some(first_row);
+                        }
+                    }
+
+                    let enter_next = resp.has_focus()
+                        && ui.input(|i| !i.modifiers.shift && i.key_pressed(egui::Key::Enter));
+                    let enter_prev = resp.has_focus()
+                        && ui.input(|i| i.modifiers.shift && i.key_pressed(egui::Key::Enter));
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        state.search_open = false;
+                    }
+
+                    if !matched_rows.is_empty() {
+                        if state.search_match_idx >= matched_rows.len() {
+                            state.search_match_idx = 0;
+                        }
+                        ui.label(
+                            RichText::new(format!(
+                                "{} / {}",
+                                state.search_match_idx + 1,
+                                matched_rows.len()
+                            ))
+                            .small()
+                            .monospace()
+                            .color(palette.text_secondary),
+                        );
+                        if ui.small_button("▲").clicked() || enter_prev {
+                            state.search_match_idx = if state.search_match_idx == 0 {
+                                matched_rows.len() - 1
+                            } else {
+                                state.search_match_idx - 1
+                            };
+                            state.scroll_to_row = Some(matched_rows[state.search_match_idx]);
+                        }
+                        if ui.small_button("▼").clicked() || enter_next {
+                            state.search_match_idx =
+                                (state.search_match_idx + 1) % matched_rows.len();
+                            state.scroll_to_row = Some(matched_rows[state.search_match_idx]);
+                        }
+                    } else if !query_lower.is_empty() {
+                        ui.label(
+                            RichText::new("No matches")
+                                .small()
+                                .color(palette.status_untracked),
+                        );
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("✕").clicked() {
+                            state.search_open = false;
+                        }
+                    });
+                });
+            });
+    }
+
     if diff.is_binary {
         ui.centered_and_justified(|ui| {
-            ui.label(RichText::new("Binary file changed (no text diff)").color(palette.text_secondary));
+            ui.label(
+                RichText::new("Binary file changed (no text diff)").color(palette.text_secondary),
+            );
         });
         return;
     }
@@ -238,6 +540,16 @@ pub fn render_diff_viewer(
         });
         return;
     }
+
+    let search_hl = Color32::from_rgba_unmultiplied(235, 190, 40, 120);
+    let word_add_hl = match theme_mode {
+        ThemeMode::Dark => Color32::from_rgba_unmultiplied(68, 155, 88, 115),
+        ThemeMode::Light => Color32::from_rgba_unmultiplied(120, 215, 140, 130),
+    };
+    let word_del_hl = match theme_mode {
+        ThemeMode::Dark => Color32::from_rgba_unmultiplied(185, 72, 82, 120),
+        ThemeMode::Light => Color32::from_rgba_unmultiplied(245, 145, 155, 140),
+    };
 
     let row_height = 19.0;
     let scroll_target = state.scroll_to_row.take();
@@ -262,14 +574,15 @@ pub fn render_diff_viewer(
                     };
 
                     let avail_w = ui.available_width().max(800.0);
-                    let (rect, _) = ui.allocate_exact_size(
+                    let (rect, resp) = ui.allocate_exact_size(
                         egui::vec2(avail_w, row_height),
-                        egui::Sense::hover(),
+                        egui::Sense::click(),
                     );
                     if bg != Color32::TRANSPARENT {
                         ui.painter().rect_filled(rect, 0.0, bg);
                     }
-                    let gutter_rect = egui::Rect::from_min_size(rect.min, egui::vec2(96.0, row_height));
+                    let gutter_rect =
+                        egui::Rect::from_min_size(rect.min, egui::vec2(96.0, row_height));
                     if gutter_bg != Color32::TRANSPARENT {
                         ui.painter().rect_filled(gutter_rect, 0.0, gutter_bg);
                     }
@@ -300,16 +613,37 @@ pub fn render_diff_viewer(
                             palette.status_modified,
                         );
                     } else {
-                        let job = highlighter.highlight_line(
+                        let mut spans = Vec::new();
+                        find_search_spans(&line.text, &query_lower, search_hl, &mut spans);
+                        let job = highlighter.highlight_line_annotated(
                             &diff.file_path,
                             &line.text,
                             theme_mode,
                             palette.text_primary,
+                            &spans,
                         );
                         let galley = ui.painter().layout_job(job);
-                        ui.painter()
-                            .galley(rect.min + egui::vec2(102.0, 2.0), galley, palette.text_primary);
+                        ui.painter().galley(
+                            rect.min + egui::vec2(102.0, 2.0),
+                            galley,
+                            palette.text_primary,
+                        );
                     }
+
+                    resp.context_menu(|ui| {
+                        if ui.button("Copy Line").clicked() {
+                            ui.ctx().copy_text(line.text.clone());
+                            ui.close_menu();
+                        }
+                        if ui.button("Copy File Path").clicked() {
+                            ui.ctx().copy_text(diff.file_path.clone());
+                            ui.close_menu();
+                        }
+                        if ui.button("Copy Full Diff").clicked() {
+                            ui.ctx().copy_text(format_full_diff_text(diff));
+                            ui.close_menu();
+                        }
+                    });
                 }
             });
         }
@@ -332,9 +666,9 @@ pub fn render_diff_viewer(
 
                 for idx in row_range {
                     let row = &diff.side_by_side[idx];
-                    let (rect, _) = ui.allocate_exact_size(
+                    let (rect, resp) = ui.allocate_exact_size(
                         egui::vec2(total_w, row_height),
-                        egui::Sense::hover(),
+                        egui::Sense::click(),
                     );
 
                     if row.is_hunk_header {
@@ -348,6 +682,15 @@ pub fn render_diff_viewer(
                         );
                         continue;
                     }
+
+                    let (left_word_range, right_word_range) =
+                        if row.left_kind == Some(DiffLineKind::Deleted)
+                            && row.right_kind == Some(DiffLineKind::Added)
+                        {
+                            compute_inline_diff_ranges(&row.left_text, &row.right_text)
+                        } else {
+                            (None, None)
+                        };
 
                     let left_rect =
                         egui::Rect::from_min_size(rect.min, egui::vec2(left_w, row_height));
@@ -379,11 +722,17 @@ pub fn render_diff_viewer(
                             egui::pos2(left_rect.min.x + gutter_w, left_rect.min.y),
                             left_rect.max,
                         );
-                        let job = highlighter.highlight_line(
+                        let mut spans = Vec::new();
+                        if let Some(r) = left_word_range {
+                            spans.push((r, word_del_hl));
+                        }
+                        find_search_spans(&row.left_text, &query_lower, search_hl, &mut spans);
+                        let job = highlighter.highlight_line_annotated(
                             &diff.file_path,
                             &row.left_text,
                             theme_mode,
                             palette.text_primary,
+                            &spans,
                         );
                         let galley = ui.painter().layout_job(job);
                         ui.painter().with_clip_rect(left_clip).galley(
@@ -425,11 +774,17 @@ pub fn render_diff_viewer(
                             egui::pos2(right_rect.min.x + gutter_w, right_rect.min.y),
                             right_rect.max,
                         );
-                        let job = highlighter.highlight_line(
+                        let mut spans = Vec::new();
+                        if let Some(r) = right_word_range {
+                            spans.push((r, word_add_hl));
+                        }
+                        find_search_spans(&row.right_text, &query_lower, search_hl, &mut spans);
+                        let job = highlighter.highlight_line_annotated(
                             &diff.file_path,
                             &row.right_text,
                             theme_mode,
                             palette.text_primary,
+                            &spans,
                         );
                         let galley = ui.painter().layout_job(job);
                         ui.painter().with_clip_rect(right_clip).galley(
@@ -438,13 +793,31 @@ pub fn render_diff_viewer(
                             palette.text_primary,
                         );
                     }
+
+                    resp.context_menu(|ui| {
+                        if !row.right_text.is_empty() && ui.button("Copy New Line").clicked() {
+                            ui.ctx().copy_text(row.right_text.clone());
+                            ui.close_menu();
+                        }
+                        if !row.left_text.is_empty() && ui.button("Copy Old Line").clicked() {
+                            ui.ctx().copy_text(row.left_text.clone());
+                            ui.close_menu();
+                        }
+                        if ui.button("Copy File Path").clicked() {
+                            ui.ctx().copy_text(diff.file_path.clone());
+                            ui.close_menu();
+                        }
+                        if ui.button("Copy Full Diff").clicked() {
+                            ui.ctx().copy_text(format_full_diff_text(diff));
+                            ui.close_menu();
+                        }
+                    });
                 }
             });
 
             // Interactive draggable center splitter between Old and New diff columns
             let divider_x = scroll_out.inner_rect.min.x + left_w + 1.0 - scroll_out.state.offset.x;
-            if divider_x >= scroll_out.inner_rect.min.x
-                && divider_x <= scroll_out.inner_rect.max.x
+            if divider_x >= scroll_out.inner_rect.min.x && divider_x <= scroll_out.inner_rect.max.x
             {
                 let splitter_rect = egui::Rect::from_min_max(
                     egui::pos2(divider_x - 4.0, scroll_out.inner_rect.min.y),
@@ -462,7 +835,7 @@ pub fn render_diff_viewer(
                             egui::pos2(divider_x, scroll_out.inner_rect.min.y),
                             egui::pos2(divider_x, scroll_out.inner_rect.max.y),
                         ],
-                        Stroke::new(2.0, palette.badge_head_bg),
+                        Stroke::new(2.0, palette.accent),
                     );
                 }
                 if resp.dragged() {

@@ -70,6 +70,7 @@ struct RepoTab {
     blame_lines: Vec<BlameLine>,
 
     new_branch_modal: Option<(String, String)>,
+    discard_confirm_modal: Option<(String, bool)>,
 
     is_loading: bool,
     status_message: String,
@@ -102,6 +103,7 @@ impl RepoTab {
             blame_path: None,
             blame_lines: Vec::new(),
             new_branch_modal: None,
+            discard_confirm_modal: None,
             is_loading: true,
             status_message: format!("Loading repository: {path}..."),
             status_is_error: false,
@@ -110,6 +112,7 @@ impl RepoTab {
             path,
             max_commits,
             branch_filter: None,
+            path_filter: None,
         });
         tab
     }
@@ -147,6 +150,8 @@ impl RepoTab {
     }
 
     fn reload_repo(&mut self, max_commits: usize) {
+        let pf = (!self.log_filter.path_filter.trim().is_empty())
+            .then(|| self.log_filter.path_filter.trim().to_string());
         if let Some(snap) = &self.snapshot {
             self.is_loading = true;
             self.status_is_error = false;
@@ -155,6 +160,7 @@ impl RepoTab {
                 path: snap.repo_path.clone(),
                 max_commits,
                 branch_filter: self.log_filter.branch_filter.clone(),
+                path_filter: pf,
             });
         } else {
             self.is_loading = true;
@@ -164,6 +170,7 @@ impl RepoTab {
                 path: self.requested_path.clone(),
                 max_commits,
                 branch_filter: None,
+                path_filter: pf,
             });
         }
     }
@@ -477,6 +484,49 @@ impl RepoTab {
                 GitAction::CreateBranch { name, start_point },
             );
         }
+
+        let mut close_discard = false;
+        let mut do_discard: Option<(String, bool)> = None;
+        if let Some((path, untracked)) = &self.discard_confirm_modal {
+            let title = if *untracked {
+                "Delete Untracked File"
+            } else {
+                "Discard Local Changes"
+            };
+            egui::Window::new(title)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label(if *untracked {
+                        format!("Permanently delete untracked file:\n{path}?")
+                    } else {
+                        format!("Discard all unstaged changes in:\n{path}?")
+                    });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() {
+                            close_discard = true;
+                        }
+                        if ui
+                            .button(RichText::new("Discard").strong().color(egui::Color32::from_rgb(224, 108, 117)))
+                            .clicked()
+                        {
+                            do_discard = Some((path.clone(), *untracked));
+                            close_discard = true;
+                        }
+                    });
+                });
+        }
+        if close_discard {
+            self.discard_confirm_modal = None;
+        }
+        if let Some((path, untracked)) = do_discard {
+            self.run_git_action(
+                format!("Discard {path}"),
+                GitAction::DiscardFile { path, untracked },
+            );
+        }
     }
 }
 
@@ -494,6 +544,8 @@ pub struct LwGitApp {
     last_window_title: String,
     theme_applied: bool,
     context_menu_installed: bool,
+    was_focused: bool,
+    last_unfocused_at: Option<std::time::Instant>,
 }
 
 impl LwGitApp {
@@ -513,6 +565,8 @@ impl LwGitApp {
             last_window_title: "LWGit".to_string(),
             theme_applied: false,
             context_menu_installed: crate::shell_menu::is_registered(),
+            was_focused: true,
+            last_unfocused_at: None,
         };
 
         // 1. Restore previously open repository tabs that still exist on disk.
@@ -1290,6 +1344,24 @@ impl eframe::App for LwGitApp {
             self.theme_applied = true;
         }
 
+        // Auto-refresh active repository when window regains focus after >= 3s away
+        let is_focused = ctx.input(|i| i.focused);
+        if !is_focused && self.was_focused {
+            self.last_unfocused_at = Some(std::time::Instant::now());
+        } else if is_focused && !self.was_focused {
+            if let Some(away_since) = self.last_unfocused_at.take() {
+                if away_since.elapsed() >= std::time::Duration::from_secs(3) {
+                    let max_commits = self.config.max_commits;
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                        if tab.snapshot.is_some() && !tab.is_loading {
+                            tab.reload_repo(max_commits);
+                        }
+                    }
+                }
+            }
+        }
+        self.was_focused = is_focused;
+
         self.poll_ipc(ctx);
         self.poll_all_workers();
         self.handle_shortcuts(ctx);
@@ -1364,6 +1436,9 @@ impl eframe::App for LwGitApp {
                             tab.log_filter.branch_filter = b;
                             tab.reload_repo(max_commits);
                         }
+                        LogUiAction::ApplyPathFilter => {
+                            tab.reload_repo(max_commits);
+                        }
                         LogUiAction::SelectCommits(hashes) => tab.select_commits(hashes),
                         LogUiAction::SelectFile { hash, path } => {
                             tab.request_commit_file_diff(hash, path);
@@ -1426,6 +1501,11 @@ impl eframe::App for LwGitApp {
                                     file_path,
                                     rev,
                                 });
+                            }
+                        }
+                        LogUiAction::RevealInExplorer(fp) => {
+                            if let Some(snap) = &tab.snapshot {
+                                crate::git::runner::reveal_in_explorer(&snap.repo_path, &fp);
                             }
                         }
                         LogUiAction::CopyText(t) => {
@@ -1526,6 +1606,14 @@ impl eframe::App for LwGitApp {
                         }
                         CommitUiAction::UnstageFile(p) => {
                             tab.run_git_action("Unstage file", GitAction::UnstageFile(p));
+                        }
+                        CommitUiAction::PromptDiscard { path, untracked } => {
+                            tab.discard_confirm_modal = Some((path, untracked));
+                        }
+                        CommitUiAction::RevealInExplorer(fp) => {
+                            if let Some(snap) = &tab.snapshot {
+                                crate::git::runner::reveal_in_explorer(&snap.repo_path, &fp);
+                            }
                         }
                         CommitUiAction::StageAll => {
                             tab.run_git_action("Stage all", GitAction::StageAll);
