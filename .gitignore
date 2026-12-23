@@ -1,0 +1,7 @@
+/target
+**/*.rs.bk
+*.pdb
+*.old.exe
+*.old.*.exe
+mcp_app/node_modules/
+mcp_app/dist/

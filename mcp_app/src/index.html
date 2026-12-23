@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>LWGit</title>
+<style>
+/*__INLINE_CSS__*/
+</style>
+</head>
+<body>
+  <div id="app">
+    <div id="repo-tabs-bar" class="repo-tabs-bar"></div>
+    <div id="toolbar" class="toolbar"></div>
+    <div id="main-area" class="main-area"></div>
+    <div id="status-bar" class="status-bar">
+      <span id="status-text">Connecting to LWGit...</span>
+      <span id="status-path" class="status-path"></span>
+    </div>
+  </div>
+  <div id="open-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-title">Open Git Repository</div>
+      <div class="modal-row">
+        <input id="modal-path-input" type="text" placeholder="E:\Path\To\GitRepo" />
+        <button id="modal-open-btn" class="btn primary">Open</button>
+      </div>
+      <div id="modal-recent-list" class="modal-recent"></div>
+      <div class="modal-actions">
+        <button id="modal-cancel-btn" class="btn">Cancel</button>
+      </div>
+    </div>
+  </div>
+  <script>
+    window.addEventListener('error', (e) => {
+      const el = document.getElementById('status-text');
+      if (el) el.textContent = 'Runtime error: ' + (e.message || e.error);
+    });
+    window.addEventListener('unhandledrejection', (e) => {
+      const el = document.getElementById('status-text');
+      if (el) el.textContent = 'Unhandled error: ' + (e.reason?.message || e.reason);
+    });
+  </script>
+  <script type="module">
+/*__INLINE_JS__*/
+  </script>
+</body>
+</html>

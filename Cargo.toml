@@ -1,0 +1,44 @@
+[workspace]
+members = [".", "lwgit_shell"]
+default-members = [".", "lwgit_shell"]
+
+[package]
+name = "lwgit"
+version = "0.2.0"
+edition = "2021"
+description = "Lightweight native Windows Git client inspired by JetBrains Git"
+
+[[bin]]
+name = "LWGit"
+path = "src/main.rs"
+
+[[bin]]
+name = "lwgit-mcp"
+path = "src/bin/lwgit_mcp.rs"
+
+[dependencies]
+eframe = "0.31"
+egui_extras = "0.31"
+rfd = "0.15"
+syntect = { version = "5.2", default-features = false, features = ["default-fancy"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = "0.4"
+dirs = "6"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_UI_Shell",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
