@@ -297,14 +297,17 @@ pub fn render_diff_viewer(
         state.focus_search = true;
     }
 
-    // Header bar (JetBrains Diff toolbar — right controls first so long filenames truncate cleanly)
+    // Header bar (JetBrains Diff toolbar — fixed single-row height so it never consumes diff area)
     egui::Frame::new()
         .fill(palette.bg_toolbar)
         .inner_margin(egui::Margin::symmetric(8, 5))
         .stroke(Stroke::new(1.0, palette.border))
         .show(ui, |ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), 24.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
 
                 let mode_pill = |ui: &mut egui::Ui, active: bool, text: &str| {
                     let (fill, fg) = if active {
