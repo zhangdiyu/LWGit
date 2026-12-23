@@ -450,7 +450,7 @@ pub fn render_log_view(
                 }
             }
 
-            let row_height = 24.0;
+            let row_height = 26.0;
             let graph_col_w = if is_unfiltered {
                 let max_lanes = graph_rows
                     .iter()
@@ -528,10 +528,19 @@ pub fn render_log_view(
                             egui::Sense::click(),
                         );
 
+                        let pill_rect = rect.shrink2(egui::vec2(4.0, 1.0));
                         if is_selected {
-                            ui.painter().rect_filled(rect, 0.0, palette.bg_selected);
+                            ui.painter().rect_filled(
+                                pill_rect,
+                                CornerRadius::same(5),
+                                palette.bg_selected,
+                            );
                         } else if resp.hovered() {
-                            ui.painter().rect_filled(rect, 0.0, palette.bg_hover);
+                            ui.painter().rect_filled(
+                                pill_rect,
+                                CornerRadius::same(5),
+                                palette.bg_hover,
+                            );
                         }
 
                         if resp.clicked() {
@@ -1099,66 +1108,106 @@ fn render_commit_changed_files(
     };
 
     ui.horizontal(|ui| {
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         ui.label(
-            RichText::new(format!(
-                "Changed Files ({})  •  +{} -{} (Total: {})",
-                det.files.len(),
-                det.total_additions,
-                det.total_deletions,
-                det.total_additions + det.total_deletions
-            ))
-            .small()
-            .strong()
-            .color(palette.text_secondary),
+            RichText::new(format!("Changed Files ({})", det.files.len()))
+                .small()
+                .strong()
+                .color(palette.text_secondary),
+        );
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(format!("+{}", det.total_additions))
+                .small()
+                .monospace()
+                .strong()
+                .color(palette.status_added),
+        );
+        ui.label(
+            RichText::new(format!("-{}", det.total_deletions))
+                .small()
+                .monospace()
+                .strong()
+                .color(palette.status_untracked),
         );
     });
+    ui.add_space(2.0);
 
     egui::ScrollArea::vertical()
         .id_salt("changed_files_scroll")
         .auto_shrink([false, false])
-        .show_rows(ui, 21.0, det.files.len(), |ui, range| {
+        .show_rows(ui, 24.0, det.files.len(), |ui, range| {
             for i in range {
                 let file = &det.files[i];
                 let is_sel = filter.selected_file_path.as_deref() == Some(file.path.as_str());
                 let col = status_color(file.status, palette);
+                let badge_bg = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 38);
 
-                let resp = ui
-                    .horizontal(|ui| {
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(file.status.badge())
-                                .monospace()
-                                .strong()
-                                .color(col),
-                        );
-                        let label_text = if let Some(old) = &file.old_path {
-                            format!("{}  ←  {}", file.path, old)
-                        } else {
-                            file.path.clone()
-                        };
-                        let r = ui.selectable_label(is_sel, RichText::new(label_text).color(col));
+                let row_frame = egui::Frame::new()
+                    .fill(if is_sel {
+                        palette.bg_selected
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(egui::Margin::symmetric(8, 2));
 
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.add_space(8.0);
-                            if file.deletions > 0 {
-                                ui.label(
-                                    RichText::new(format!("-{}", file.deletions))
-                                        .small()
-                                        .monospace()
-                                        .color(palette.status_untracked),
-                                );
-                            }
-                            if file.additions > 0 {
-                                ui.label(
-                                    RichText::new(format!("+{}", file.additions))
-                                        .small()
-                                        .monospace()
-                                        .color(palette.status_added),
-                                );
-                            }
-                        });
-                        r
+                let resp = row_frame
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            egui::Frame::new()
+                                .fill(badge_bg)
+                                .corner_radius(CornerRadius::same(3))
+                                .inner_margin(egui::Margin::symmetric(4, 0))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(file.status.badge())
+                                            .small()
+                                            .monospace()
+                                            .strong()
+                                            .color(col),
+                                    );
+                                });
+                            let label_text = if let Some(old) = &file.old_path {
+                                format!("{}  ←  {}", file.path, old)
+                            } else {
+                                file.path.clone()
+                            };
+                            let text_col = if is_sel {
+                                Color32::WHITE
+                            } else {
+                                palette.text_primary
+                            };
+                            let r = ui
+                                .add(
+                                    egui::Label::new(RichText::new(label_text).color(text_col))
+                                        .truncate()
+                                        .selectable(false)
+                                        .sense(egui::Sense::click()),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if file.deletions > 0 {
+                                    ui.label(
+                                        RichText::new(format!("-{}", file.deletions))
+                                            .small()
+                                            .monospace()
+                                            .color(palette.status_untracked),
+                                    );
+                                }
+                                if file.additions > 0 {
+                                    ui.label(
+                                        RichText::new(format!("+{}", file.additions))
+                                            .small()
+                                            .monospace()
+                                            .color(palette.status_added),
+                                    );
+                                }
+                            });
+                            r
+                        })
+                        .inner
                     })
                     .inner;
 

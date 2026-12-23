@@ -115,83 +115,101 @@ pub fn render_diff_viewer(
     on_annotate: &mut Option<String>,
     on_history: &mut Option<String>,
 ) {
-    // Header bar (JetBrains Diff toolbar)
+    // Header bar (JetBrains Diff toolbar — right controls first so long filenames truncate cleanly)
     egui::Frame::new()
         .fill(palette.bg_toolbar)
-        .inner_margin(egui::Margin::symmetric(8, 4))
+        .inner_margin(egui::Margin::symmetric(8, 5))
         .stroke(Stroke::new(1.0, palette.border))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if let Some(d) = diff {
-                    ui.label(
-                        RichText::new(&d.file_path)
-                            .strong()
-                            .color(palette.text_primary),
-                    );
-                } else {
-                    ui.label(RichText::new("Diff Viewer").color(palette.text_muted));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+
+                let mode_pill = |ui: &mut egui::Ui, active: bool, text: &str| {
+                    let (fill, fg) = if active {
+                        (palette.accent, Color32::WHITE)
+                    } else {
+                        (Color32::TRANSPARENT, palette.text_secondary)
+                    };
+                    ui.add(
+                        egui::Button::new(RichText::new(text).small().color(fg))
+                            .fill(fill)
+                            .corner_radius(egui::CornerRadius::same(5)),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                };
+
+                if mode_pill(ui, *mode == DiffMode::Unified, "Unified").clicked() {
+                    *mode = DiffMode::Unified;
+                }
+                if mode_pill(ui, *mode == DiffMode::SideBySide, "Side-by-Side").clicked() {
+                    *mode = DiffMode::SideBySide;
                 }
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .selectable_label(*mode == DiffMode::Unified, "Unified")
-                        .clicked()
-                    {
-                        *mode = DiffMode::Unified;
-                    }
-                    if ui
-                        .selectable_label(*mode == DiffMode::SideBySide, "Side-by-Side")
-                        .clicked()
-                    {
-                        *mode = DiffMode::SideBySide;
-                    }
+                ui.separator();
 
-                    ui.separator();
+                if let Some(d) = diff {
+                    let hunk_count = match *mode {
+                        DiffMode::SideBySide => d.sbs_hunk_indices.len(),
+                        DiffMode::Unified => d.hunk_indices.len(),
+                    };
 
-                    if let Some(d) = diff {
-                        let hunk_count = match *mode {
-                            DiffMode::SideBySide => d.sbs_hunk_indices.len(),
-                            DiffMode::Unified => d.hunk_indices.len(),
+                    if ui
+                        .small_button("▼ Next")
+                        .on_hover_text("Next change hunk (F7)")
+                        .clicked()
+                        && hunk_count > 0
+                    {
+                        state.current_hunk = (state.current_hunk + 1) % hunk_count;
+                        state.scroll_to_row = match *mode {
+                            DiffMode::SideBySide => {
+                                d.sbs_hunk_indices.get(state.current_hunk).copied()
+                            }
+                            DiffMode::Unified => d.hunk_indices.get(state.current_hunk).copied(),
                         };
-
-                        if ui
-                            .small_button("▼ Next (F7)")
-                            .on_hover_text("Next change hunk (F7)")
-                            .clicked()
-                            && hunk_count > 0
-                        {
-                            state.current_hunk = (state.current_hunk + 1) % hunk_count;
-                            state.scroll_to_row = match *mode {
-                                DiffMode::SideBySide => d.sbs_hunk_indices.get(state.current_hunk).copied(),
-                                DiffMode::Unified => d.hunk_indices.get(state.current_hunk).copied(),
-                            };
-                        }
-                        if ui
-                            .small_button("▲ Prev")
-                            .on_hover_text("Previous change hunk (Shift+F7)")
-                            .clicked()
-                            && hunk_count > 0
-                        {
-                            state.current_hunk = if state.current_hunk == 0 {
-                                hunk_count - 1
-                            } else {
-                                state.current_hunk - 1
-                            };
-                            state.scroll_to_row = match *mode {
-                                DiffMode::SideBySide => d.sbs_hunk_indices.get(state.current_hunk).copied(),
-                                DiffMode::Unified => d.hunk_indices.get(state.current_hunk).copied(),
-                            };
-                        }
-
-                        if !d.file_path.starts_with("stash@{") {
-                            ui.separator();
-                            if ui.small_button("Blame").clicked() {
-                                *on_annotate = Some(d.file_path.clone());
+                    }
+                    if ui
+                        .small_button("▲ Prev")
+                        .on_hover_text("Previous change hunk (Shift+F7)")
+                        .clicked()
+                        && hunk_count > 0
+                    {
+                        state.current_hunk = if state.current_hunk == 0 {
+                            hunk_count - 1
+                        } else {
+                            state.current_hunk - 1
+                        };
+                        state.scroll_to_row = match *mode {
+                            DiffMode::SideBySide => {
+                                d.sbs_hunk_indices.get(state.current_hunk).copied()
                             }
-                            if ui.small_button("File History").clicked() {
-                                *on_history = Some(d.file_path.clone());
-                            }
+                            DiffMode::Unified => d.hunk_indices.get(state.current_hunk).copied(),
+                        };
+                    }
+
+                    if !d.file_path.starts_with("stash@{") {
+                        ui.separator();
+                        if ui.small_button("Blame").clicked() {
+                            *on_annotate = Some(d.file_path.clone());
                         }
+                        if ui.small_button("History").clicked() {
+                            *on_history = Some(d.file_path.clone());
+                        }
+                    }
+                }
+
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if let Some(d) = diff {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&d.file_path)
+                                    .strong()
+                                    .color(palette.text_primary),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&d.file_path);
+                    } else {
+                        ui.label(RichText::new("Diff Viewer").color(palette.text_muted));
                     }
                 });
             });

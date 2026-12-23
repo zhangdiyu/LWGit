@@ -764,11 +764,11 @@ impl LwGitApp {
         egui::TopBottomPanel::top("jb_repo_tabs")
             .frame(
                 egui::Frame::new()
-                    .fill(self.palette.bg_panel)
+                    .fill(self.palette.bg_header)
                     .inner_margin(egui::Margin {
-                        left: 8,
-                        right: 8,
-                        top: 4,
+                        left: 10,
+                        right: 10,
+                        top: 5,
                         bottom: 0,
                     })
                     .stroke(Stroke::new(1.0_f32, self.palette.border)),
@@ -781,32 +781,34 @@ impl LwGitApp {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
 
+                            ui.label(
+                                RichText::new("LWGit")
+                                    .strong()
+                                    .size(13.5)
+                                    .color(self.palette.accent),
+                            );
+                            ui.add_space(6.0);
+
                             for (idx, tab) in self.tabs.iter().enumerate() {
                                 let is_active = idx == self.active_tab_idx;
                                 let bg = if is_active {
                                     self.palette.bg_toolbar
                                 } else {
-                                    self.palette.bg_panel
-                                };
-                                let border_color = if is_active {
-                                    self.palette.badge_head_bg
-                                } else {
-                                    self.palette.border
+                                    egui::Color32::TRANSPARENT
                                 };
 
-                                let frame_resp = egui::Frame::new()
+                                let frame_out = egui::Frame::new()
                                     .fill(bg)
                                     .corner_radius(CornerRadius {
-                                        nw: 5,
-                                        ne: 5,
+                                        nw: 6,
+                                        ne: 6,
                                         sw: 0,
                                         se: 0,
                                     })
-                                    .stroke(Stroke::new(1.0, border_color))
-                                    .inner_margin(egui::Margin::symmetric(8, 4))
+                                    .inner_margin(egui::Margin::symmetric(10, 5))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 5.0;
+                                            ui.spacing_mut().item_spacing.x = 6.0;
                                             if tab.is_loading {
                                                 ui.spinner();
                                             }
@@ -860,16 +862,37 @@ impl LwGitApp {
                                         });
                                     });
 
-                                if frame_resp.response.clicked() {
+                                // Crisp 2px JetBrains Blue active bottom accent bar
+                                if is_active {
+                                    let r = frame_out.response.rect;
+                                    ui.painter().line_segment(
+                                        [
+                                            egui::pos2(r.min.x + 2.0, r.max.y - 1.0),
+                                            egui::pos2(r.max.x - 2.0, r.max.y - 1.0),
+                                        ],
+                                        Stroke::new(2.0, self.palette.accent),
+                                    );
+                                }
+
+                                if frame_out.response.clicked() {
                                     switch_to = Some(idx);
                                 }
-                                if frame_resp.response.middle_clicked() {
+                                if frame_out.response.middle_clicked() {
                                     close_idx = Some(idx);
                                 }
                             }
 
                             if ui
-                                .button(RichText::new(" + ").strong())
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("+")
+                                            .size(14.0)
+                                            .strong()
+                                            .color(self.palette.text_secondary),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text("Open another Git repository in a new tab")
                                 .clicked()
                             {
@@ -909,16 +932,28 @@ impl LwGitApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("LWGit")
-                            .strong()
-                            .size(15.0)
-                            .color(self.palette.badge_head_bg),
-                    );
-                    ui.separator();
+                    ui.spacing_mut().item_spacing.x = 6.0;
 
-                    if ui
-                        .button("📂 Open")
+                    if self.tabs.is_empty() {
+                        ui.label(
+                            RichText::new("LWGit")
+                                .strong()
+                                .size(14.5)
+                                .color(self.palette.accent),
+                        );
+                        ui.separator();
+                    }
+
+                    let primary_fg = self.palette.text_primary;
+                    let flat_btn = |ui: &mut egui::Ui, text: &str| {
+                        ui.add(
+                            egui::Button::new(RichText::new(text).color(primary_fg))
+                                .fill(egui::Color32::TRANSPARENT),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    };
+
+                    if flat_btn(ui, "📂 Open")
                         .on_hover_text("Open Git repository in a new tab")
                         .clicked()
                     {
@@ -940,46 +975,31 @@ impl LwGitApp {
                     }
 
                     if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
-                        if let Some(snap) = &tab.snapshot {
+                        if tab.snapshot.is_some() {
                             ui.separator();
-                            egui::Frame::new()
-                                .fill(self.palette.badge_local_bg)
-                                .corner_radius(CornerRadius::same(4))
-                                .inner_margin(egui::Margin::symmetric(8, 2))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{}  [{}]",
-                                            snap.repo_name, snap.current_branch
-                                        ))
-                                        .small()
-                                        .strong()
-                                        .color(self.palette.badge_local_fg),
-                                    );
-                                });
-
-                            ui.separator();
-                            if ui.button("⟳ Refresh").on_hover_text("F5 / Ctrl+R").clicked() {
+                            if flat_btn(ui, "⟳ Refresh").on_hover_text("F5 / Ctrl+R").clicked() {
                                 tab.reload_repo(max_commits);
                             }
-                            if ui.button("↓ Fetch").clicked() {
+                            if flat_btn(ui, "↓ Fetch").clicked() {
                                 tab.run_git_action("Fetch", GitAction::Fetch);
                             }
-                            if ui.button("↙ Pull").clicked() {
+                            if flat_btn(ui, "↙ Pull").clicked() {
                                 tab.run_git_action("Pull", GitAction::Pull);
                             }
-                            if ui.button("↗ Push").clicked() {
+                            if flat_btn(ui, "↗ Push").clicked() {
                                 tab.run_git_action("Push", GitAction::Push);
                             }
                         }
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+
                         let theme_lbl = match self.config.theme {
                             ThemeMode::Dark => "☀ Light",
                             ThemeMode::Light => "🌙 Dark",
                         };
-                        if ui.button(theme_lbl).clicked() {
+                        if flat_btn(ui, theme_lbl).clicked() {
                             self.config.theme = match self.config.theme {
                                 ThemeMode::Dark => ThemeMode::Light,
                                 ThemeMode::Light => ThemeMode::Dark,
@@ -1039,51 +1059,80 @@ impl LwGitApp {
                                 let changes_n = snap.local_changes.len();
                                 let stashes_n = snap.stashes.len();
 
-                                if ui
-                                    .selectable_label(tab.active_view == ActiveTab::Blame, "Blame")
+                                let view_pill = |ui: &mut egui::Ui, active: bool, label: String| {
+                                    let (fill, fg) = if active {
+                                        (self.palette.accent, egui::Color32::WHITE)
+                                    } else {
+                                        (egui::Color32::TRANSPARENT, self.palette.text_secondary)
+                                    };
+                                    let txt = if active {
+                                        RichText::new(label).strong().color(fg)
+                                    } else {
+                                        RichText::new(label).color(fg)
+                                    };
+                                    ui.add(
+                                        egui::Button::new(txt)
+                                            .fill(fill)
+                                            .corner_radius(CornerRadius::same(6)),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                };
+
+                                if view_pill(ui, tab.active_view == ActiveTab::Blame, "Blame".into())
                                     .clicked()
                                 {
                                     tab.active_view = ActiveTab::Blame;
                                 }
-                                if ui
-                                    .selectable_label(
-                                        tab.active_view == ActiveTab::FileHistory,
-                                        "File History",
-                                    )
-                                    .clicked()
+                                if view_pill(
+                                    ui,
+                                    tab.active_view == ActiveTab::FileHistory,
+                                    "File History".into(),
+                                )
+                                .clicked()
                                 {
                                     tab.active_view = ActiveTab::FileHistory;
                                 }
-                                if ui
-                                    .selectable_label(
-                                        tab.active_view == ActiveTab::Stashes,
-                                        format!("Stashes ({stashes_n})"),
-                                    )
-                                    .clicked()
+                                if view_pill(
+                                    ui,
+                                    tab.active_view == ActiveTab::Stashes,
+                                    if stashes_n > 0 {
+                                        format!("Stashes ({stashes_n})")
+                                    } else {
+                                        "Stashes".into()
+                                    },
+                                )
+                                .clicked()
                                 {
                                     tab.active_view = ActiveTab::Stashes;
                                 }
-                                if ui
-                                    .selectable_label(
-                                        tab.active_view == ActiveTab::LocalChanges,
-                                        format!("Commit ({changes_n})"),
-                                    )
-                                    .clicked()
+                                if view_pill(
+                                    ui,
+                                    tab.active_view == ActiveTab::LocalChanges,
+                                    if changes_n > 0 {
+                                        format!("Commit ({changes_n})")
+                                    } else {
+                                        "Commit".into()
+                                    },
+                                )
+                                .clicked()
                                 {
                                     tab.active_view = ActiveTab::LocalChanges;
                                 }
-                                if ui
-                                    .selectable_label(
-                                        tab.active_view == ActiveTab::BranchStats,
-                                        "📊 Branch Stats",
-                                    )
-                                    .clicked()
+                                if view_pill(
+                                    ui,
+                                    tab.active_view == ActiveTab::BranchStats,
+                                    "📊 Branch Stats".into(),
+                                )
+                                .clicked()
                                 {
                                     tab.active_view = ActiveTab::BranchStats;
                                 }
-                                if ui
-                                    .selectable_label(tab.active_view == ActiveTab::Log, "Git Log")
-                                    .clicked()
+                                if view_pill(
+                                    ui,
+                                    tab.active_view == ActiveTab::Log,
+                                    "Git Log".into(),
+                                )
+                                .clicked()
                                 {
                                     tab.active_view = ActiveTab::Log;
                                 }
